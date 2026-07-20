@@ -73,6 +73,9 @@ class CascadeBoard:
         self.is_placement_phase = True
         self.state_history: Dict[Tuple[str, frozenset], int] = {}
         self.move_history: List[str] = []
+        self.state_snapshots: List[Dict] = [self.get_ui_state()]
+        self.resigned_by: Optional[Player] = None
+        self.agreed_draw: bool = False
 
     def get_ui_state(self) -> Dict:
         """Returns a JSON-serializable dictionary of the board for FastAPI."""
@@ -104,6 +107,7 @@ class CascadeBoard:
 
         if success:
             self.move_history.append(generate_notation(action_type, start, target, direction))
+            self.state_snapshots.append(self.get_ui_state())
             return success
         else:
             return False
@@ -217,6 +221,13 @@ class CascadeBoard:
         Returns 'RED', 'BLUE' or None along with the method of game end or None if game is ongoing.
         Checks conditions strictly in order of precedence.
         """
+        # 0. draw vote / resign
+        if self.resigned_by:
+            winner = Player.BLUE if self.resigned_by == Player.RED else Player.RED
+            return winner, "resignation"
+        if self.agreed_draw:
+            return None, "draw vote"
+
         if self.is_placement_phase:
             return None, None
         red_tokens = sum(s.height for s in self.grid.values() if s.color == Player.RED)

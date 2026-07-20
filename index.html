@@ -80,6 +80,64 @@
             padding: 10px;
             border-radius: 8px;
             box-sizing: border-box;
+            position: relative;
+        }
+        /* Draw & Resign Buttons */
+        .corner-btn {
+            --progress: 0%;
+            position: absolute;
+            width: 40px;
+            height: 40px;
+            border-radius: 20%;
+            background-color: #2b2b2b;
+            color: white;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 16px;
+            cursor: pointer;
+            z-index: 10;
+            border: 3px solid #1e1e1e;
+        }
+        .corner-btn:hover { background-color: #3a3a3a; }
+        #draw-btn { bottom: 10px; left: 10px; }
+        #resign-btn { bottom: 10px; right: 10px; }
+        .draw-active {
+            background-color: #2b2b2b;
+        }
+        .draw-active::before {
+            content: "";
+            position: absolute;
+            inset: -6px;
+            border-radius: 27%;
+            padding: 3px;
+            background: conic-gradient(transparent calc(100% - var(--progress, 100%)), #c3cbd4 0);
+            -webkit-mask: linear-gradient(white, white) content-box, linear-gradient(white, white);
+            -webkit-mask-composite: xor;
+            mask: linear-gradient(white, white) content-box, linear-gradient(white, white);
+            mask-composite: exclude;
+            z-index: -1;
+            pointer-events: none;
+        }
+        .confirm-modal {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: #1e1e1e;
+            padding: 20px;
+            border-radius: 8px;
+            border: 2px solid #444;
+            z-index: 100;
+            text-align: center;
+            box-shadow: 0 0 20px rgba(0,0,0,0.8);
+        }
+        .confirm-btn-group {
+            display: flex;
+            justify-content: center;
+            gap: 10px;
+            margin-top: 15px;
         }
         .square { width: 100%; height: 100%; aspect-ratio: 1 / 1; display: flex; justify-content: center; align-items: center; box-sizing: border-box; transition: all 0.2s ease; position: relative; }
         .square.in-bounds.light { background-color: #c3cbd4; }
@@ -140,6 +198,10 @@
         .controls { margin-top: 15px; }
         button { padding: 8px 16px; font-size: 16px; cursor: pointer; background-color: #343536; color: white; border: none; border-radius: 4px; font-family: 'Montserrat', sans-serif; }
         button:hover { background-color: #2d2d2e; }
+        button.active-mode {
+            box-shadow: 0 0 0 3px #1e1e1e, 0 0 0 6px #c3cbd4;
+            background-color: #343536;
+        }
         .modal-overlay {
             position: fixed; top: 0; left: 0; width: 100%; height: 100%;
             background-color: rgba(0, 0, 0, 0.75);
@@ -180,6 +242,31 @@
         .color-token.selected {
             box-shadow: 0 0 0 3px #1e1e1e, 0 0 0 6px #c3cbd4;
         }
+        .history-controls {
+            padding: 10px;
+            background-color: #111;
+            border-top: 1px solid #2b2b2b;
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        .hist-btn {
+            flex-grow: 1;
+            font-size: 24px;
+            line-height: 1;
+            padding: 5px 0;
+            background-color: #2b2b2b;
+        }
+        .hist-btn:hover { background-color: #3a3a3a; }
+        .snap-btn {
+            flex-grow: 0;
+            flex-basis: 34px;
+            aspect-ratio: 1 / 1;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 16px;
+        }
     </style>
 </head>
 <body>
@@ -198,26 +285,43 @@
         <!-- The Lobby Screen -->
         <div id="lobby-screen" style="text-align: center; display: none;">
             <h2 style="font-size: 32px; margin-bottom: 20px;">Welcome to Cascade</h2>
-            <button id="create-game-btn" onclick="requestNewGame()" style="padding: 12px 24px; font-size: 18px;">Create New Game</button>
 
-            <!-- Hidden setup section that reveals after creation -->
-            <div id="game-setup-section" style="display: none; margin-top: 30px; width: 100%;">
+            <!-- Mode Selection Tabs -->
+            <div style="display: flex; justify-content: center; gap: 15px; margin-bottom: 30px;">
+                <button id="btn-vs-friend" onclick="selectMode('friend')" style="padding: 12px 24px; font-size: 18px;">Play vs friend</button>
+                <button id="btn-vs-ai" onclick="selectMode('ai')" style="padding: 12px 24px; font-size: 18px;">Play vs AI</button>
+            </div>
+
+            <!-- Shared Color Selector (hidden by default) -->
+            <div id="shared-color-selector" style="display: none; width: 100%;">
                 <div class="color-select-container">
                     <div id="token-red" class="color-token red" onclick="selectColor('red')"></div>
                     <div id="token-random" class="color-token random selected" onclick="selectColor('random')"></div>
                     <div id="token-blue" class="color-token blue" onclick="selectColor('blue')"></div>
                 </div>
+            </div>
 
-                <!-- Slimmer invite section with static text -->
+            <!-- Friend Setup Section -->
+            <div id="game-setup-section" style="display: none; width: 100%;">
                 <div id="invite-section" style="background-color: #2b2b2b; padding: 15px; border-radius: 8px;">
                     <p style="font-size: 18px; color: white; font-weight: bold; margin-top: 5px; margin-bottom: 15px;">Send this link to opponent:</p>
                     <input type="text" id="opponent-link-input" readonly onclick="this.select()" style="box-sizing: border-box; width: 100%; padding: 10px; font-size: 16px; background-color: #1a1a1a; color: white; border: 1px solid #444; border-radius: 4px; margin-bottom: 15px;">
                     <button onclick="enterGame()" style="padding: 10px 24px;">Enter Game</button>
                 </div>
             </div>
+
+            <!-- AI Setup Section -->
+            <div id="ai-setup-section" style="display: none; width: 100%;">
+                <div style="background-color: #2b2b2b; padding: 15px; border-radius: 8px;">
+                    <button onclick="enterAIGame()" style="padding: 10px 24px;">Enter Game</button>
+                </div>
+            </div>
         </div>
 
-        <div id="cascade-board" class="board" style="display: none;"></div>
+        <div id="cascade-board" class="board" style="display: none;">
+            <div id="draw-btn" class="corner-btn" onclick="promptDraw()">&frac12;</div>
+            <div id="resign-btn" class="corner-btn" onclick="promptResign()">&#9873;</div>
+        </div>
     </div>
 
     <!-- Right Move History -->
@@ -225,6 +329,14 @@
         <!-- Hidden by default until game starts -->
         <div class="history-header" id="history-header" style="display: none;">Move History</div>
         <div id="history-list" class="history-container"></div>
+
+        <!-- Review Controls -->
+        <div class="history-controls" id="history-controls" style="display: none;">
+            <button class="hist-btn" onclick="reviewMove(-1)">&#8592;</button>
+            <!-- The Snap Button (hidden by default) -->
+            <button class="hist-btn snap-btn" id="snap-current-btn" onclick="snapToCurrent()" style="display: none;">&#9679;</button>
+            <button class="hist-btn" onclick="reviewMove(1)">&#8594;</button>
+        </div>
     </div>
 
     <!-- Game Over Modal -->
@@ -238,10 +350,21 @@
         </div>
     </div>
 
+    <!-- Draw/Resign Modal -->
+    <div id="action-confirm-modal" class="confirm-modal">
+        <h3 id="action-confirm-text" style="margin-top: 0;">Are you sure?</h3>
+        <div class="confirm-btn-group">
+            <button onclick="closeActionModal()">Cancel</button>
+            <button id="action-confirm-btn">Confirm</button>
+        </div>
+    </div>
+
     <script>
         const urlParams = new URLSearchParams(window.location.search);
         const gameId = urlParams.get('game');
         const myColor = urlParams.get('player'); // "RED" or "BLUE"
+        const gameMode = urlParams.get('mode');
+        const isAIGame = (gameMode === 'ai');
 
         const boardElement = document.getElementById('cascade-board');
         const modalTitle = document.getElementById('modal-title');
@@ -259,11 +382,94 @@
         let lastMoveNotation = null;
         let lastMoveColor = null;
         let localHistoryLength = null;
+        let viewingMoveIndex = null;
+        let lastRenderedLength = null;
         const moveSound = new Audio('/static/move.mp3');
         let generatedMyLink = "";
         let colorChoice = 'random';
         let serverRedLink = "";
         let serverBlueLink = "";
+        let friendRoomCreated = false;
+        let drawTimerInterval = null;
+        let opponentDrawActive = false;
+
+        function promptDraw() {
+            // Setup the modal for a Draw
+            document.getElementById('action-confirm-text').innerText = "Offer a draw?";
+            document.getElementById('action-confirm-btn').onclick = sendDrawOffer;
+            document.getElementById('action-confirm-modal').style.display = 'block';
+        }
+
+        function promptResign() {
+            // Setup the modal for a Resign
+            document.getElementById('action-confirm-text').innerText = "Resign the game?";
+            document.getElementById('action-confirm-btn').onclick = sendResign;
+            document.getElementById('action-confirm-modal').style.display = 'block';
+        }
+
+        function closeActionModal() {
+            document.getElementById('action-confirm-modal').style.display = 'none';
+        }
+
+        async function sendDrawOffer() {
+            closeActionModal();
+            startDrawTimer(15000); // Visual optimism
+
+            await fetch(`/api/draw/${gameId}?player=${myColor}`, { method: 'POST' });
+            syncWithPython(); // Instantly fetch the result
+        }
+
+        async function sendResign() {
+            closeActionModal();
+
+            await fetch(`/api/resign/${gameId}?player=${myColor}`, { method: 'POST' });
+            syncWithPython(); // Instantly fetch the game over state
+        }
+
+        function startDrawTimer(durationMs) {
+            const drawBtn = document.getElementById('draw-btn');
+            drawBtn.classList.add('draw-active');
+
+            const startTime = Date.now();
+
+            // Clear any existing timer
+            if (drawTimerInterval) cancelAnimationFrame(drawTimerInterval);
+
+            function updateTimer() {
+                const elapsed = Date.now() - startTime;
+                const remaining = Math.max(0, durationMs - elapsed);
+
+                // Calculate percentage (100% down to 0%)
+                const percent = (remaining / durationMs) * 100;
+
+                // Update the CSS variable that controls the conic gradient
+                drawBtn.style.setProperty('--progress', `${percent}%`);
+
+                if (remaining > 0) {
+                    drawTimerInterval = requestAnimationFrame(updateTimer);
+                } else {
+                    // Timer finished, remove the effect
+                    drawBtn.classList.remove('draw-active');
+                    drawBtn.style.removeProperty('--progress');
+                }
+            }
+
+            // Start the animation loop
+            drawTimerInterval = requestAnimationFrame(updateTimer);
+        }
+
+        function stopDrawTimer() {
+            if (drawTimerInterval) {
+                cancelAnimationFrame(drawTimerInterval);
+                drawTimerInterval = null;
+            }
+
+            const drawBtn = document.getElementById('draw-btn');
+            if (drawBtn) {
+                drawBtn.classList.remove('draw-active');
+                drawBtn.style.removeProperty('--progress');
+            }
+        }
 
         // token colour selection
         function selectColor(color) {
@@ -295,10 +501,12 @@
             document.getElementById('opponent-link-input').value = opponentFullUrl;
         }
 
+        // creation logic
         if (gameId && myColor) {
             document.getElementById('cascade-board').style.display = 'grid';
             document.getElementById('left-controls').style.display = 'block';
             document.getElementById('history-header').style.display = 'block';
+            document.getElementById('history-controls').style.display = 'flex';
 
             createBoard();
             syncWithPython();
@@ -309,6 +517,57 @@
             if (leftControls) leftControls.style.display = 'none';
             const historyHeader = document.getElementById('history-header');
             if (historyHeader) historyHeader.style.display = 'none';
+            const historyControls = document.getElementById('history-controls');
+            if (historyControls) historyControls.style.display = 'none';
+        }
+
+        async function selectMode(mode) {
+            // 1. Reset button styles and hide all sections
+            document.getElementById('btn-vs-friend').classList.remove('active-mode');
+            document.getElementById('btn-vs-ai').classList.remove('active-mode');
+            document.getElementById('game-setup-section').style.display = 'none';
+            document.getElementById('ai-setup-section').style.display = 'none';
+
+            // 2. Reveal the shared color selector
+            document.getElementById('shared-color-selector').style.display = 'block';
+
+            // 3. Highlight the selected button and show its section
+            if (mode === 'friend') {
+                document.getElementById('btn-vs-friend').classList.add('active-mode');
+                document.getElementById('game-setup-section').style.display = 'block';
+
+                if (!friendRoomCreated) {
+                    document.getElementById('opponent-link-input').value = "Generating link...";
+                    await requestNewGame();
+                    friendRoomCreated = true;
+                }
+            } else if (mode === 'ai') {
+                document.getElementById('btn-vs-ai').classList.add('active-mode');
+                document.getElementById('ai-setup-section').style.display = 'block';
+            }
+        }
+
+        async function enterAIGame() {
+            try {
+                // Generate a real game room on the server
+                const response = await fetch('/api/create', { method: 'POST' });
+                const data = await response.json();
+
+                // Extract the clean game ID from the returned link
+                const url = new URL(data.red_link, window.location.origin);
+                const newGameId = url.searchParams.get('game');
+
+                // Determine the player's color
+                let myColorStr = colorChoice;
+                if (myColorStr === 'random') {
+                    myColorStr = Math.random() < 0.5 ? 'red' : 'blue';
+                }
+
+                // Redirect to the board with the AI flag
+                window.location.href = `/?game=${newGameId}&player=${myColorStr.toUpperCase()}&mode=ai`;
+            } catch (error) {
+                console.error("Failed to create AI game:", error);
+            }
         }
 
         async function requestNewGame() {
@@ -320,14 +579,8 @@
                 serverRedLink = data.red_link;
                 serverBlueLink = data.blue_link;
 
-                // Hide the create button and reveal the setup/invite UI
-                document.getElementById('create-game-btn').style.display = 'none';
-                document.getElementById('game-setup-section').style.display = 'block';
-
                 // Build the initial UI state
                 updateInviteUI();
-
-                document.getElementById('opponent-link-input').select();
             } catch (error) {
                 console.error("Failed to create game:", error);
             }
@@ -340,7 +593,7 @@
         }
 
         function createBoard() {
-            boardElement.innerHTML = '';
+            boardElement.querySelectorAll('.square').forEach(sq => sq.remove());
             for (let r = -1; r <= 8; r++) {
                 for (let c = -1; c <= 8; c++) {
                     const square = document.createElement('div');
@@ -385,20 +638,40 @@
 
         async function syncWithPython() {
             try {
-                const response = await fetch(`/api/state/${gameId}?player=${myColor}`);
+                let fetchUrl = `/api/state/${gameId}?player=${myColor}`;
+                if (viewingMoveIndex !== null) {
+                    fetchUrl += `&move=${viewingMoveIndex}`;
+                }
+
+                const response = await fetch(fetchUrl);
                 const data = await response.json();
+
+                // Watch for opponent draw offers
+                if (data.draw_offered_by) {
+                    if (data.draw_offered_by !== myColor) {
+                        opponentDrawActive = true;
+                        if (!drawTimerInterval) {
+                            startDrawTimer(data.draw_time_remaining * 1000);
+                        }
+                    }
+                } else {
+                    opponentDrawActive = false;
+                    stopDrawTimer();
+                }
 
                 gameState = data.board;
                 currentPhase = data.phase;
                 currentPlayer = data.turn;
-                opponentStatus = data.opponent_status;
+                opponentStatus = isAIGame ? "PRESENT" : data.opponent_status;
                 hasVotedRematch = data.voted_rematch;
                 isGameOver = !!data.end_method;
 
                 // Hide the sidebar controls if the game is active and both players are present
                 const leftControls = document.getElementById('left-controls');
                 if (leftControls) {
-                    if (opponentStatus === "PRESENT" && !isGameOver) {
+                    if (isAIGame) {
+                        leftControls.style.display = 'block'; // Always show for AI mode
+                    } else if (opponentStatus === "PRESENT" && !isGameOver) {
                         leftControls.style.display = 'none';
                     } else {
                         leftControls.style.display = 'block';
@@ -414,19 +687,38 @@
                 }
 
                 if (data.history && !hasVotedRematch) {
-                    // Play sound if the opponent just made a move
-                    if (localHistoryLength !== null && data.history.length > localHistoryLength) {
-                        const lastMoveBy = (data.history.length % 2 === 1) ? 'RED' : 'BLUE';
+                    const trueHistoryLength = data.history.length;
+
+                    // 1. LOGIC: Check for new moves from the server
+                    if (localHistoryLength !== null && trueHistoryLength > localHistoryLength) {
+                        const lastMoveBy = (trueHistoryLength % 2 === 1) ? 'RED' : 'BLUE';
                         if (lastMoveBy !== myColor) {
                             moveSound.currentTime = 0;
                             moveSound.play().catch(e => console.log("Audio blocked:", e));
                         }
-                    }
-                    localHistoryLength = data.history.length; // Update the tracker
 
-                    renderHistory(data.history);
-                    lastMoveNotation = data.history.length > 0 ? data.history[data.history.length - 1] : null;
-                    lastMoveColor = (data.history.length % 2 === 1) ? 'red' : 'blue';
+                        // Automatically snap back to the present!
+                        viewingMoveIndex = null;
+                        document.getElementById('snap-current-btn').style.display = 'none';
+                    }
+
+                    localHistoryLength = trueHistoryLength; // Always tracks the present day
+
+                    // 2. VISUALS: Slice the history if we are time-traveling
+                    let displayHistory = data.history;
+                    if (viewingMoveIndex !== null) {
+                        displayHistory = data.history.slice(0, viewingMoveIndex);
+                    }
+
+                    // 3. UI UPDATE: Only redraw the sidebar if the visual timeline changed
+                    if (lastRenderedLength !== displayHistory.length) {
+                        renderHistory(displayHistory);
+                        lastRenderedLength = displayHistory.length;
+
+                        // Update highlights based on the time-traveled state
+                        lastMoveNotation = displayHistory.length > 0 ? displayHistory[displayHistory.length - 1] : null;
+                        lastMoveColor = (displayHistory.length % 2 === 1) ? 'red' : 'blue';
+                    }
                 } else if (hasVotedRematch) {
                     // Clear the sidebar visually
                     const historyList = document.getElementById('history-list');
@@ -437,6 +729,7 @@
 
                 if (data.end_method && gameActive) {
                     gameActive = false;
+                    stopDrawTimer();
                     setTimeout(() => {
                         triggerGameOverWindow(data.game_result, data.end_method);
                     }, 1000);
@@ -467,6 +760,53 @@
             }
             historyList.scrollTop = historyList.scrollHeight;
         }
+
+        function reviewMove(direction) {
+            if (!localHistoryLength) return; // Can't review an empty game
+
+            if (viewingMoveIndex === null) {
+                // If we are at the present, going left takes us to the most recent move
+                if (direction === -1) {
+                    viewingMoveIndex = localHistoryLength - 1;
+                } else {
+                    return; // Can't go forward into the future!
+                }
+            } else {
+                // Adjust the time machine
+                viewingMoveIndex += direction;
+
+                if (viewingMoveIndex < 0) viewingMoveIndex = 0; // Don't go before the big bang
+                if (viewingMoveIndex >= localHistoryLength) {
+                    viewingMoveIndex = null; // We reached the present!
+                }
+            }
+
+            // Toggle the middle snap button
+            const snapBtn = document.getElementById('snap-current-btn');
+            if (viewingMoveIndex !== null) {
+                snapBtn.style.display = 'block';
+            } else {
+                snapBtn.style.display = 'none';
+            }
+
+            // Force an instant sync to fetch the past board
+            syncWithPython();
+        }
+
+        function snapToCurrent() {
+            viewingMoveIndex = null;
+            document.getElementById('snap-current-btn').style.display = 'none';
+            syncWithPython();
+        }
+
+        // Keyboard support for time travel
+        document.addEventListener('keydown', function(event) {
+            if (event.key === 'ArrowLeft') {
+                reviewMove(-1);
+            } else if (event.key === 'ArrowRight') {
+                reviewMove(1);
+            }
+        });
 
         function triggerGameOverWindow(game_result, end_method) {
             const modalRematch = document.getElementById('modal-rematch-btn');
@@ -616,15 +956,10 @@
         function handleSquareClick(r, c) {
             // block clicks when appropriate
             if (!gameActive) return;
-            if (opponentStatus === "WAITING") {
-                return;
-            }
-            if (hasVotedRematch || isGameOver) {
-                return;
-            }
-            if (currentPlayer !== myColor) {
-                return;
-            }
+            if (opponentStatus === "WAITING") return;
+            if (hasVotedRematch || isGameOver) return;
+            if (viewingMoveIndex !== null) return;
+            if (currentPlayer !== myColor) return;
 
             const coordStr = `${r},${c}`;
             const clickedStack = gameState[coordStr];

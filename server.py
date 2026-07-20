@@ -13,6 +13,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 active_games: Dict[str, CascadeBoard] = {}
 player_activity: Dict[str, Dict[str, float]] = {}
 rematch_votes: Dict[str, set] = {}
+draw_offers: Dict[str, Dict[str, float]] = {}
 player_abandoned: Dict[str, set] = {}
 
 class MoveRequest(BaseModel):
@@ -45,7 +46,7 @@ def create_game():
 
 
 @app.get("/api/state/{game_id}")
-def get_state(game_id: str, player: Optional[str] = None):
+def get_state(game_id: str, player: Optional[str] = None, move: Optional[str] = None):
     if game_id not in active_games:
         raise HTTPException(status_code=404, detail="Game not found")
 
@@ -57,29 +58,51 @@ def get_state(game_id: str, player: Optional[str] = None):
 
     game = active_games[game_id]
 
-    # 1. Determine Opponent Status
+    # Determine Opponent Status
     opp_color = "BLUE" if player == "RED" else "RED"
     abandoned = player_abandoned.get(game_id, set())
     last_seen = player_activity.get(game_id, {}).get(opp_color, 0.0)
 
-    if opp_color in abandoned or (last_seen > 0 and current_time - last_seen > 4.0):
+    # render opponent dc'd after 10 seconds of no server pinging
+    if opp_color in abandoned or (last_seen > 0 and current_time - last_seen > 10.0):
         opponent_status = "LEFT"
     elif last_seen == 0.0:
         opponent_status = "WAITING"
     else:
         opponent_status = "PRESENT"
 
-    # 2. Check Rematch Votes
+    # Check Rematch Votes
     votes = rematch_votes.get(game_id, set())
     voted_rematch = player in votes
 
+    # Default to the current board
+    target_board = game.get_ui_state()
+
+    # Time Travel Override
+    if move is not None:
+        move_idx = int(move)
+        # Ensure the requested move actually exists in our snapshots
+        if 0 <= move_idx < len(game.state_snapshots):
+            target_board = game.state_snapshots[move_idx]
+
+    draw_info = draw_offers.get(game_id)
+    if draw_info and current_time - draw_info["time"] <= 15.0:
+        draw_offered_by = draw_info["player"]
+        draw_time_remaining = 15.0 - (current_time - draw_info["time"])
+    else:
+        draw_offered_by = None
+        draw_time_remaining = 0
+
+    # Send the target variables instead of the live game variables
     response_data = {
         "turn": game.current_turn.value,
         "phase": "PLACEMENT" if game.is_placement_phase else "PLAY",
-        "board": game.get_ui_state(),
+        "board": target_board,
         "history": game.move_history,
         "opponent_status": opponent_status,
-        "voted_rematch": voted_rematch
+        "voted_rematch": voted_rematch,
+        "draw_offered_by": draw_offered_by,
+        "draw_time_remaining": draw_time_remaining
     }
 
     # Only send end-game data if they haven't voted for a rematch yet
@@ -138,6 +161,35 @@ def take_action(req: MoveRequest):
         raise HTTPException(status_code=400, detail="Illegal move attempted.")
 
     return {"message": "Action successful"}
+
+
+@app.post("/api/resign/{game_id}")
+def resign_game(game_id: str, player: str):
+    if game_id in active_games:
+        active_games[game_id].resigned_by = Player.RED if player == "RED" else Player.BLUE
+    return {"message": "Resigned"}
+
+
+@app.post("/api/draw/{game_id}")
+def offer_draw(game_id: str, player: str):
+    if game_id not in active_games:
+        raise HTTPException(status_code=404)
+
+    game = active_games[game_id]
+    current_time = time.time()
+
+    # Check if there's an active offer from the OPPONENT
+    if game_id in draw_offers:
+        offer = draw_offers[game_id]
+        if offer["player"] != player and (current_time - offer["time"] <= 15.0):
+            # Opponent offered within the last 15s, lock in the draw!
+            game.agreed_draw = True
+            del draw_offers[game_id]
+            return {"message": "Draw accepted"}
+
+    # Otherwise, register THIS player's offer to start the clock
+    draw_offers[game_id] = {"player": player, "time": current_time}
+    return {"message": "Draw offered"}
 
 
 @app.post("/api/reset/{game_id}")
