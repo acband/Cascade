@@ -1,5 +1,5 @@
 import uuid
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -10,7 +10,7 @@ import time
 app = FastAPI()
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
-active_games: Dict[str, CascadeBoard] = {}
+active_games: Dict[str, Optional[CascadeBoard]] = {}
 player_activity: Dict[str, Dict[str, float]] = {}
 rematch_votes: Dict[str, set] = {}
 draw_offers: Dict[str, Dict[str, float]] = {}
@@ -27,16 +27,29 @@ class MoveRequest(BaseModel):
     dir_r: Optional[int] = None
     dir_c: Optional[int] = None
 
+def delete_game_data(game_id: str):
+    """Securely wipes all traces of a game from server memory."""
+    active_games.pop(game_id, None)
+    player_activity.pop(game_id, None)
+    rematch_votes.pop(game_id, None)
+    player_abandoned.pop(game_id, None)
+    if 'draw_offers' in globals():
+        draw_offers.pop(game_id, None)
+
 @app.get("/")
 def serve_index():
     """Serves the main HTML file when visiting the base URL."""
     return FileResponse("index.html")
 
+@app.get("/favicon.ico")
+def favicon():
+    return Response(status_code=204)
+
 @app.post("/api/create")
 def create_game():
     """Generates a new game room and returns the join codes."""
     game_id = str(uuid.uuid4())[:6].upper()  # Creates a short, 6-character code
-    active_games[game_id] = CascadeBoard()
+    active_games[game_id] = None
 
     return {
         "game_id": game_id,
@@ -49,6 +62,10 @@ def create_game():
 def get_state(game_id: str, player: Optional[str] = None, move: Optional[str] = None):
     if game_id not in active_games:
         raise HTTPException(status_code=404, detail="Game not found")
+
+    # lazy initialisation
+    if active_games[game_id] is None:
+        active_games[game_id] = CascadeBoard()
 
     current_time = time.time()
     if player in ["RED", "BLUE"]:
@@ -116,7 +133,7 @@ def get_state(game_id: str, player: Optional[str] = None, move: Optional[str] = 
 @app.post("/api/rematch/{game_id}")
 def request_rematch(game_id: str, player: str):
     if game_id not in active_games:
-        raise HTTPException(status_code=404)
+        raise HTTPException(status_code=404, detail='Game not found')
 
     if game_id not in rematch_votes:
         rematch_votes[game_id] = set()
@@ -130,11 +147,17 @@ def request_rematch(game_id: str, player: str):
 
     return {"message": "Rematch recorded"}
 
+
 @app.post("/api/leave/{game_id}")
-def leave_game(game_id: str, player: str):
+def leave_game(game_id: str, player: str, ai: Optional[bool] = False):
     if game_id not in player_abandoned:
         player_abandoned[game_id] = set()
     player_abandoned[game_id].add(player)
+
+    # GARBAGE COLLECTION: Delete if both human players left
+    if len(player_abandoned[game_id]) == 2 and not ai:
+        delete_game_data(game_id)
+
     return {"message": "Left"}
 
 
@@ -142,10 +165,13 @@ def leave_game(game_id: str, player: str):
 def take_action(req: MoveRequest):
     if req.game_id not in active_games:
         raise HTTPException(status_code=404, detail="Game not found")
+
     game = active_games[req.game_id]
+    if game is None:
+        raise HTTPException(status_code=400, detail="Game has not started yet")
 
     if req.player_color != game.current_turn.name:
-        raise HTTPException(status_code=403, detail="Not your turn!")
+        raise HTTPException(status_code=403, detail="Not your turn")
 
     try:
         action = ActionType(req.action_type)
@@ -173,7 +199,7 @@ def resign_game(game_id: str, player: str):
 @app.post("/api/draw/{game_id}")
 def offer_draw(game_id: str, player: str):
     if game_id not in active_games:
-        raise HTTPException(status_code=404)
+        raise HTTPException(status_code=404, detail='Game not found')
 
     game = active_games[game_id]
     current_time = time.time()

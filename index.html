@@ -318,6 +318,13 @@
             </div>
         </div>
 
+        <!-- NEW: The 404 Error Screen -->
+        <div id="error-404-screen" style="display: none; text-align: center;">
+            <h2 style="font-size: 64px; color: #c3cbd4; margin-top: 0; margin-bottom: 10px;">404</h2>
+            <p style="font-size: 24px; color: #c3cbd4; margin-bottom: 40px;">This game has been abandoned or no longer exists.</p>
+            <button onclick="window.location.href = '/'" style="padding: 12px 24px; font-size: 18px; color: white; border: none; border-radius: 4px; cursor: pointer;">Return to Lobby</button>
+        </div>
+
         <div id="cascade-board" class="board" style="display: none;">
             <div id="draw-btn" class="corner-btn" onclick="promptDraw()">&frac12;</div>
             <div id="resign-btn" class="corner-btn" onclick="promptResign()">&#9873;</div>
@@ -392,6 +399,7 @@
         let friendRoomCreated = false;
         let drawTimerInterval = null;
         let opponentDrawActive = false;
+        let syncInterval = null;
 
         function promptDraw() {
             // Setup the modal for a Draw
@@ -508,9 +516,11 @@
             document.getElementById('history-header').style.display = 'block';
             document.getElementById('history-controls').style.display = 'flex';
 
+            // Hide the draw button if playing the AI
+            if (isAIGame) document.getElementById('draw-btn').style.display = 'none';
             createBoard();
             syncWithPython();
-            setInterval(syncWithPython, 500);
+            syncInterval = setInterval(syncWithPython, 500);
         } else {
             document.getElementById('lobby-screen').style.display = 'block';
             const leftControls = document.getElementById('left-controls');
@@ -644,6 +654,21 @@
                 }
 
                 const response = await fetch(fetchUrl);
+
+                // 404 screen
+                if (response.status === 404) {
+                clearInterval(syncInterval);
+
+                // Hide all game UI
+                document.getElementById('cascade-board').style.display = 'none';
+                document.getElementById('left-controls').style.display = 'none';
+                document.querySelector('.right-sidebar').style.display = 'none';
+
+                // Show the 404 screen
+                document.getElementById('error-404-screen').style.display = 'block';
+                return;
+            }
+
                 const data = await response.json();
 
                 // Watch for opponent draw offers
@@ -934,12 +959,15 @@
 
         async function exitToLobby() {
             try {
-                // Explicitly tell the server you abandoned the game so the opponent's UI updates instantly
+                // Explicitly tell the server you abandoned the game
                 if (gameId && myColor) {
-                    await fetch(`/api/leave/${gameId}?player=${myColor}`, { method: 'POST' });
+                    let leaveUrl = `/api/leave/${gameId}?player=${myColor}`;
+                    if (isAIGame) {
+                        leaveUrl += '&ai=true';
+                    }
+                    await fetch(leaveUrl, { method: 'POST' });
                 }
             } catch (error) {}
-
             window.location.href = window.location.origin;
         }
 
