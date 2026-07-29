@@ -1,35 +1,65 @@
 import numpy as np
 from numba import njit, uint64, int8
 
-# just for reference
-DIRECTIONS = {'left': -1,
-              'right': 1,
-              'up': -8,
-              'down': 8}
-
+# grid constants
 N_LOWER = 0
 N_UPPER = 63
 BOARD_N = 8
 INIT_STACK = 3
 
+# action flags
 ACTION_PLACE = 0
 ACTION_MOVE = 1
 ACTION_EAT = 2
 ACTION_CASCADE = 3
 
+# result flags
 WIN_RED = -1
 WIN_BLUE = 1
 DRAW = 2
 
+# alpha beta constants
 INIT_SCORE = 10000
 WIN_SCORE = 999
 
-BOARD = np.zeros(64, dtype=np.int8)
-
+# hash values
 rng = np.random.default_rng(seed=30024)
 ZOBRIST_TABLE = rng.integers(0, 2**64 - 1, size=(64, 25), dtype=np.uint64)
 ZOBRIST_TABLE[:, 12] = np.uint64(0)
 ZOBRIST_TURN = rng.integers(0, 2**64 - 1, size=(1,), dtype=np.uint64)
+
+# nnue weights
+_nnue_data = np.load("nnue_weights1.npz")
+W1 = _nnue_data['w1'].astype(np.float32)
+B1 = _nnue_data['b1'].astype(np.float32)
+W2 = _nnue_data['w2'].astype(np.float32)
+B2 = _nnue_data['b2'].astype(np.float32)
+W3 = _nnue_data['w3'].astype(np.float32)
+B3 = _nnue_data['b3'].astype(np.float32)
+W4 = _nnue_data['w4'].astype(np.float32)
+B4 = _nnue_data['b4'].astype(np.float32)
+'''
+# old nnue weights (for testing)
+_nnue_data_old = np.load("nnue_weights.npz")
+W1_old = _nnue_data_old['w1'].astype(np.float32)
+B1_old = _nnue_data_old['b1'].astype(np.float32)
+W2_old = _nnue_data_old['w2'].astype(np.float32)
+B2_old = _nnue_data_old['b2'].astype(np.float32)
+W3_old = _nnue_data_old['w3'].astype(np.float32)
+B3_old = _nnue_data_old['b3'].astype(np.float32)
+W4_old = _nnue_data_old['w4'].astype(np.float32)
+B4_old = _nnue_data_old['b4'].astype(np.float32)'''
+
+# transposition table flags and arrays
+EXACT = 0
+LOWERBOUND = 1
+UPPERBOUND = 2
+TT_SIZE = 1048576
+tt_keys = np.zeros(TT_SIZE, dtype=np.uint64)
+tt_depths = np.zeros(TT_SIZE, dtype=np.int8)
+tt_flags = np.zeros(TT_SIZE, dtype=np.int8)
+tt_scores = np.zeros(TT_SIZE, dtype=np.float32)
+tt_best_moves = np.zeros((TT_SIZE, 3), dtype=np.int8)
 
 # ----------------------------------------
 # Helpers
@@ -161,7 +191,7 @@ def eat(board: np.ndarray, src: int, drc: int, h: uint64) -> uint64:
 
     h = update_hash_piece(h, dest, dest_height, 0)
     h = update_hash_piece(h, dest, 0, src_height)
-    board[dest] = board[src]
+    board[dest] = src_height
     return h
 
 @njit
@@ -276,24 +306,23 @@ def is_game_over(board: np.ndarray, current_player: int,
 
     # 300 turn limit
     if turn_count >= 300:
-        if red_tokens > blue_tokens:
+        red_count = 0
+        blue_count = 0
+        for sq in range(64):
+            val = board[sq]
+            if val < 0:
+                red_count += abs(val)
+            elif val > 0:
+                blue_count += val
+        if red_count > blue_count:
             return WIN_RED
-        elif blue_tokens > red_tokens:
+        elif blue_count > red_count:
             return WIN_BLUE
         else:
             return DRAW
 
     # game ongoing
     return 0
-
-@njit
-def trivial_evaluate(board: np.ndarray) -> int:
-    score = 0
-    for sq in range(64):
-        score += board[sq]
-    noise = np.random.rand() * 0.1
-    return score + noise
-
 
 @njit
 def execute_action(board: np.ndarray, move_tuple: np.ndarray, current_hash: np.uint64):
@@ -310,13 +339,72 @@ def execute_action(board: np.ndarray, move_tuple: np.ndarray, current_hash: np.u
     return current_hash
 
 # ----------------------------------------
+# Heuristic functions
+# ----------------------------------------
+
+@njit
+def trivial_evaluate(board: np.ndarray) -> int:
+    score = 0
+    for sq in range(64):
+        score += board[sq]
+    noise = np.random.rand() * 0.1
+    return score + noise
+
+@njit
+def nn_evaluate(board: np.ndarray) -> int:
+    x = board.astype(np.float32)
+    x = np.dot(W1, x) + B1
+    x = np.maximum(np.float32(0.0), x)
+    x = np.dot(W2, x) + B2
+    x = np.maximum(np.float32(0.0), x)
+    x = np.dot(W3, x) + B3
+    x = np.maximum(np.float32(0.0), x)
+    x = np.dot(W4, x) + B4
+    out_val = np.tanh(x[0])
+    return int(out_val * 900)
+
+@njit
+def nn_evaluate_old(board: np.ndarray) -> int:
+    return 0
+    x = board.astype(np.float32)
+    x = np.dot(W1_old, x) + B1_old
+    x = np.maximum(np.float32(0.0), x)
+    x = np.dot(W2_old, x) + B2_old
+    x = np.maximum(np.float32(0.0), x)
+    x = np.dot(W3_old, x) + B3_old
+    x = np.maximum(np.float32(0.0), x)
+    x = np.dot(W4_old, x) + B4_old
+    out_val = np.tanh(x[0])
+    return int(out_val * 900)
+
+# ----------------------------------------
 # Minimax algorithm and best move retriever
 # ----------------------------------------
 
 @njit
 def minimax(board: np.ndarray, depth: int, alpha: float, beta: float,
-               current_player: int, hash_history: np.ndarray, history_length: int,
-               turn_count: int, h: np.uint64) -> float:
+            current_player: int, hash_history: np.ndarray, history_length: int,
+            turn_count: int, h: np.uint64, eval_mode: int,
+            tt_keys: np.ndarray, tt_depths: np.ndarray, tt_flags: np.ndarray,
+            tt_scores: np.ndarray, tt_best_moves: np.ndarray) -> float:
+    # original bounds for TT flag classification
+    original_alpha = alpha
+    original_beta = beta
+    tt_idx = h % TT_SIZE
+
+    # TT Read Check
+    if tt_keys[tt_idx] == h and tt_depths[tt_idx] >= depth:
+        score = tt_scores[tt_idx]
+        flag = tt_flags[tt_idx]
+        if flag == EXACT:
+            return score
+        elif flag == LOWERBOUND:
+            alpha = max(alpha, score)
+        elif flag == UPPERBOUND:
+            beta = min(beta, score)
+        if alpha >= beta:
+            return score
+
     # terminal node check
     outcome = is_game_over(board, current_player, hash_history, history_length, turn_count)
     if outcome:
@@ -325,14 +413,20 @@ def minimax(board: np.ndarray, depth: int, alpha: float, beta: float,
         elif outcome == WIN_RED:
             return -WIN_SCORE - depth
         else:
-            return 0
+            return 0.0
     # depth limit check
     if depth == 0:
-        return trivial_evaluate(board)
+        if eval_mode == 0:
+            return float(trivial_evaluate(board))
+        elif eval_mode == -1:
+            return float(nn_evaluate_old(board))
+        else:
+            return float(nn_evaluate(board))
 
     # move generation
     legal_moves = np.zeros((128, 3), dtype=np.int8)
     num_moves = generate_legal_moves(board, current_player, legal_moves)
+    best_move_found = np.zeros(3, dtype=np.int8)
 
     # search tree
     if current_player == 1:
@@ -343,11 +437,26 @@ def minimax(board: np.ndarray, depth: int, alpha: float, beta: float,
             next_hash = toggle_hash_turn(next_hash)
             hash_history[history_length] = next_hash
             eval_score = minimax(next_board, depth - 1, alpha, beta, -1,
-                                    hash_history, history_length + 1, turn_count + 1, next_hash)
-            max_eval = max(max_eval, eval_score)
+                                 hash_history, history_length + 1, turn_count + 1,
+                                 next_hash, eval_mode,
+                                 tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves)
+            if eval_score > max_eval:
+                max_eval = eval_score
+                best_move_found = legal_moves[i].copy()
             alpha = max(alpha, eval_score)
             if beta <= alpha:
                 break
+        # TT write
+        tt_keys[tt_idx] = h
+        tt_depths[tt_idx] = depth
+        tt_scores[tt_idx] = max_eval
+        tt_best_moves[tt_idx] = best_move_found
+        if max_eval <= original_alpha:
+            tt_flags[tt_idx] = UPPERBOUND
+        elif max_eval >= original_beta:
+            tt_flags[tt_idx] = LOWERBOUND
+        else:
+            tt_flags[tt_idx] = EXACT
         return max_eval
     else:
         min_eval = INIT_SCORE
@@ -357,50 +466,94 @@ def minimax(board: np.ndarray, depth: int, alpha: float, beta: float,
             next_hash = toggle_hash_turn(next_hash)
             hash_history[history_length] = next_hash
             eval_score = minimax(next_board, depth - 1, alpha, beta, 1,
-                                    hash_history, history_length + 1, turn_count + 1, next_hash)
-            min_eval = min(min_eval, eval_score)
+                                 hash_history, history_length + 1, turn_count + 1,
+                                 next_hash, eval_mode,
+                                 tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves)
+            if eval_score < min_eval:
+                min_eval = eval_score
+                best_move_found = legal_moves[i].copy()
             beta = min(beta, eval_score)
             if beta <= alpha:
                 break
+        tt_keys[tt_idx] = h
+        tt_depths[tt_idx] = depth
+        tt_scores[tt_idx] = min_eval
+        tt_best_moves[tt_idx] = best_move_found
+        if min_eval <= original_alpha:
+            tt_flags[tt_idx] = UPPERBOUND
+        elif min_eval >= original_beta:
+            tt_flags[tt_idx] = LOWERBOUND
+        else:
+            tt_flags[tt_idx] = EXACT
         return min_eval
 
 @njit
-def get_best_move(board: np.ndarray, depth: int, current_player: int,
-                  hash_history: np.ndarray, history_length: int,
-                  turn_count: int) -> np.ndarray:
-    """ root call for the minimax search. """
-    # move generation
+def _get_best_move(board: np.ndarray, depth: int, current_player: int,
+                   hash_history: np.ndarray, history_length: int,
+                   turn_count: int, eval_mode: int,
+                   tt_keys: np.ndarray, tt_depths: np.ndarray, tt_flags: np.ndarray,
+                   tt_scores: np.ndarray, tt_best_moves: np.ndarray) -> np.ndarray:
     h = hash_history[history_length - 1]
     legal_moves = np.zeros((128, 3), dtype=np.int8)
     num_moves = generate_legal_moves(board, current_player, legal_moves)
     best_move_idx = 0
 
-    # search
+    alpha = float(-INIT_SCORE)
+    beta = float(INIT_SCORE)
+
     if current_player == 1:
-        best_score = -INIT_SCORE
+        best_score = float(-INIT_SCORE)
         for i in range(num_moves):
             next_board = board.copy()
             next_hash = execute_action(next_board, legal_moves[i], h)
             next_hash = toggle_hash_turn(next_hash)
             hash_history[history_length] = next_hash
-            score = minimax(next_board, depth - 1, -INIT_SCORE, INIT_SCORE, -1,
-                               hash_history, history_length + 1, turn_count + 1, next_hash)
+
+            score = minimax(next_board, depth - 1, alpha, beta, -1,
+                            hash_history, history_length + 1, turn_count + 1,
+                            next_hash, eval_mode,
+                            tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves)
+
             if score > best_score:
                 best_score = score
                 best_move_idx = i
+            alpha = max(alpha, best_score)
+
     else:
-        best_score = INIT_SCORE
+        best_score = float(INIT_SCORE)
         for i in range(num_moves):
             next_board = board.copy()
             next_hash = execute_action(next_board, legal_moves[i], h)
             next_hash = toggle_hash_turn(next_hash)
             hash_history[history_length] = next_hash
-            score = minimax(next_board, depth - 1, -INIT_SCORE, INIT_SCORE, 1,
-                               hash_history, history_length + 1, turn_count + 1, next_hash)
+
+            score = minimax(next_board, depth - 1, alpha, beta, 1,
+                            hash_history, history_length + 1, turn_count + 1,
+                            next_hash, eval_mode,
+                            tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves)
+
             if score < best_score:
                 best_score = score
                 best_move_idx = i
+            beta = min(beta, best_score)
+
+    tt_idx = h % TT_SIZE
+    tt_keys[tt_idx] = h
+    tt_depths[tt_idx] = depth
+    tt_scores[tt_idx] = best_score
+    tt_flags[tt_idx] = EXACT
+    tt_best_moves[tt_idx] = legal_moves[best_move_idx].copy()
+
     return legal_moves[best_move_idx].copy()
+
+# referee.py calls this function
+def get_best_move(board: np.ndarray, depth: int, current_player: int,
+                  hash_history: np.ndarray, history_length: int,
+                  turn_count: int, eval_mode: int) -> np.ndarray:
+    return _get_best_move(
+        board, depth, current_player, hash_history, history_length, turn_count, eval_mode,
+        tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves
+    )
 
 # ----------------------------------------
 # Referee helpers
