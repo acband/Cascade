@@ -6,6 +6,8 @@ import numpy as np
 import os
 import glob
 
+ARCH = 'dense'
+GEN = 2
 
 class CascadeChunkDataset(Dataset):
     def __init__(self, npy_file_path):
@@ -17,14 +19,8 @@ class CascadeChunkDataset(Dataset):
 
     def __getitem__(self, idx):
         row = self.data[idx]
-
-        # The first 64 columns are the board array
-        # Neural networks require float32 numbers for weight multiplication
         board = row[:64].astype(np.float32)
-
-        # The 65th column is the Win/Loss/Draw label (-1, 0, 1)
         label = np.array([row[64]], dtype=np.float32)
-
         return torch.from_numpy(board), torch.from_numpy(label)
 
 
@@ -92,8 +88,8 @@ def train_model(data_dir="dataset_chunks", epochs=1):
             print(f"Chunk {chunk_idx + 1}/{len(chunk_files)} [{os.path.basename(chunk_file)}] - Loss: {avg_loss:.4f}")
 
     # Save the final model weights to a file
-    torch.save(model.state_dict(), "cascade_nnue.pth")
-    print("Training complete. Model saved to cascade_nnue.pth")
+    torch.save(model.state_dict(), f"NNUEs/cascade_nnue_{ARCH}_{GEN}.pth")
+    print(f"Training complete. Model saved to cascade_nnue_{ARCH}_{GEN}.pth")
 
 
 if __name__ == "__main__":

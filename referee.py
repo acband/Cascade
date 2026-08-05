@@ -5,8 +5,13 @@ import multiprocessing
 from ai import get_best_move, is_game_over, compute_initial_hash, is_place_legal, referee_execute_move
 from numba import njit
 
-SEARCH_DEPTH = 5  # Increased to an aggressive, odd depth!
-EVAL_MODE = 0     # 0 = mat, 1 = nnue
+SEARCH_DEPTH = 3
+GAME_COUNT = 150_000
+EVAL_MODE = -1
+
+@njit
+def get_temperature(turn_count, random_move_cutoff=20, high_temp=1.0):
+    return high_temp if turn_count < random_move_cutoff else 0.0
 
 @njit
 def execute_random_placement(board: np.ndarray):
@@ -38,9 +43,10 @@ def generate_self_play_game():
     while True:
         game_states.append(board.copy())
 
+        temp = get_temperature(turn_count)
         best_move = get_best_move(
             board, SEARCH_DEPTH, current_player,
-            hash_history, history_length, turn_count, eval_mode=EVAL_MODE
+            hash_history, history_length, turn_count, eval_mode=EVAL_MODE, temperature=temp
         )
 
         board = board.copy()
@@ -77,7 +83,8 @@ def build_dataset_parallel(num_games, output_file="cascade_dataset.csv"):
             for future in concurrent.futures.as_completed(futures):
                 states, outcome = future.result()
                 completed += 1
-                print(f"Game {completed}/{num_games} completed.")
+                if completed % 100 == 0:
+                    print(f"Game {completed}/{num_games} completed.")
 
                 # Translate outcome to CSV label
                 label = 0
@@ -93,4 +100,4 @@ def build_dataset_parallel(num_games, output_file="cascade_dataset.csv"):
                     writer.writerow(row)
 
 if __name__ == "__main__":
-    build_dataset_parallel(num_games=200_000)
+    build_dataset_parallel(num_games=GAME_COUNT)

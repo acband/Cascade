@@ -2,6 +2,7 @@ import csv
 import numpy as np
 import os
 
+GEN = 2
 
 def chunk_csv_to_npy(input_csv="cascade_dataset.csv", output_dir="dataset_chunks", chunk_size=1_000_000):
     """

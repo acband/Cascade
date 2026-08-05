@@ -1,6 +1,12 @@
 import numpy as np
 from numba import njit, uint64, int8
 
+# current and baseline nnue generation (UPDATE FOR FUTURE ITERATIONS)
+GEN = 2
+ARCH = 'dense'
+OLD_GEN = 1
+OLD_ARCH = 'dense'
+
 # grid constants
 N_LOWER = 0
 N_UPPER = 63
@@ -29,7 +35,7 @@ ZOBRIST_TABLE[:, 12] = np.uint64(0)
 ZOBRIST_TURN = rng.integers(0, 2**64 - 1, size=(1,), dtype=np.uint64)
 
 # nnue weights
-_nnue_data = np.load("nnue_weights1.npz")
+_nnue_data = np.load(f"weights/nnue_weights_{ARCH}_{GEN}.npz")
 W1 = _nnue_data['w1'].astype(np.float32)
 B1 = _nnue_data['b1'].astype(np.float32)
 W2 = _nnue_data['w2'].astype(np.float32)
@@ -38,9 +44,9 @@ W3 = _nnue_data['w3'].astype(np.float32)
 B3 = _nnue_data['b3'].astype(np.float32)
 W4 = _nnue_data['w4'].astype(np.float32)
 B4 = _nnue_data['b4'].astype(np.float32)
-'''
-# old nnue weights (for testing)
-_nnue_data_old = np.load("nnue_weights.npz")
+
+# old nnue weights (for new data generation and testing)
+_nnue_data_old = np.load(f"weights/nnue_weights_{OLD_ARCH}_{OLD_GEN}.npz")
 W1_old = _nnue_data_old['w1'].astype(np.float32)
 B1_old = _nnue_data_old['b1'].astype(np.float32)
 W2_old = _nnue_data_old['w2'].astype(np.float32)
@@ -48,7 +54,7 @@ B2_old = _nnue_data_old['b2'].astype(np.float32)
 W3_old = _nnue_data_old['w3'].astype(np.float32)
 B3_old = _nnue_data_old['b3'].astype(np.float32)
 W4_old = _nnue_data_old['w4'].astype(np.float32)
-B4_old = _nnue_data_old['b4'].astype(np.float32)'''
+B4_old = _nnue_data_old['b4'].astype(np.float32)
 
 # transposition table flags and arrays
 EXACT = 0
@@ -338,6 +344,36 @@ def execute_action(board: np.ndarray, move_tuple: np.ndarray, current_hash: np.u
         return cascade(board, src, drc, current_hash)
     return current_hash
 
+@njit
+def sample_from_probs(probs: np.ndarray) -> int:
+    r = np.random.random()
+    cumulative = 0.0
+    for i in range(len(probs)):
+        cumulative += probs[i]
+        if r <= cumulative:
+            return i
+    return len(probs) - 1
+
+@njit
+def temperature_select(move_scores: np.ndarray, current_player: int,
+                        temperature: float, best_move_idx: int) -> int:
+    if temperature <= 0.0:
+        return best_move_idx   # greedy — unchanged behavior
+
+    # orient scores so higher = better regardless of side to move
+    perspective = move_scores if current_player == 1 else -move_scores
+
+    # normalize scale before dividing by temperature — nn eval (~±900) and
+    # material eval (~±24) need very different raw temperatures otherwise
+    score_range = np.max(perspective) - np.min(perspective)
+    if score_range < 1e-6:
+        score_range = 1.0
+    scaled = (perspective - np.max(perspective)) / score_range / temperature
+
+    exp_scores = np.exp(scaled)
+    probs = exp_scores / np.sum(exp_scores)
+    return sample_from_probs(probs)
+
 # ----------------------------------------
 # Heuristic functions
 # ----------------------------------------
@@ -365,7 +401,6 @@ def nn_evaluate(board: np.ndarray) -> int:
 
 @njit
 def nn_evaluate_old(board: np.ndarray) -> int:
-    return 0
     x = board.astype(np.float32)
     x = np.dot(W1_old, x) + B1_old
     x = np.maximum(np.float32(0.0), x)
@@ -387,12 +422,20 @@ def minimax(board: np.ndarray, depth: int, alpha: float, beta: float,
             turn_count: int, h: np.uint64, eval_mode: int,
             tt_keys: np.ndarray, tt_depths: np.ndarray, tt_flags: np.ndarray,
             tt_scores: np.ndarray, tt_best_moves: np.ndarray) -> float:
-    # original bounds for TT flag classification
+    # terminal node check
+    outcome = is_game_over(board, current_player, hash_history, history_length, turn_count)
+    if outcome:
+        if outcome == WIN_BLUE:
+            return WIN_SCORE + depth
+        elif outcome == WIN_RED:
+            return -WIN_SCORE - depth
+        else:
+            return 0.0
+
+    # TT read check
     original_alpha = alpha
     original_beta = beta
     tt_idx = h % TT_SIZE
-
-    # TT Read Check
     if tt_keys[tt_idx] == h and tt_depths[tt_idx] >= depth:
         score = tt_scores[tt_idx]
         flag = tt_flags[tt_idx]
@@ -405,15 +448,6 @@ def minimax(board: np.ndarray, depth: int, alpha: float, beta: float,
         if alpha >= beta:
             return score
 
-    # terminal node check
-    outcome = is_game_over(board, current_player, hash_history, history_length, turn_count)
-    if outcome:
-        if outcome == WIN_BLUE:
-            return WIN_SCORE + depth
-        elif outcome == WIN_RED:
-            return -WIN_SCORE - depth
-        else:
-            return 0.0
     # depth limit check
     if depth == 0:
         if eval_mode == 0:
@@ -492,10 +526,12 @@ def _get_best_move(board: np.ndarray, depth: int, current_player: int,
                    hash_history: np.ndarray, history_length: int,
                    turn_count: int, eval_mode: int,
                    tt_keys: np.ndarray, tt_depths: np.ndarray, tt_flags: np.ndarray,
-                   tt_scores: np.ndarray, tt_best_moves: np.ndarray) -> np.ndarray:
+                   tt_scores: np.ndarray, tt_best_moves: np.ndarray,
+                   temperature: float) -> np.ndarray:
     h = hash_history[history_length - 1]
     legal_moves = np.zeros((128, 3), dtype=np.int8)
     num_moves = generate_legal_moves(board, current_player, legal_moves)
+    move_scores = np.zeros(num_moves, dtype=np.float32)
     best_move_idx = 0
 
     alpha = float(-INIT_SCORE)
@@ -508,17 +544,15 @@ def _get_best_move(board: np.ndarray, depth: int, current_player: int,
             next_hash = execute_action(next_board, legal_moves[i], h)
             next_hash = toggle_hash_turn(next_hash)
             hash_history[history_length] = next_hash
-
             score = minimax(next_board, depth - 1, alpha, beta, -1,
                             hash_history, history_length + 1, turn_count + 1,
                             next_hash, eval_mode,
                             tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves)
-
+            move_scores[i] = score
             if score > best_score:
                 best_score = score
                 best_move_idx = i
             alpha = max(alpha, best_score)
-
     else:
         best_score = float(INIT_SCORE)
         for i in range(num_moves):
@@ -526,12 +560,11 @@ def _get_best_move(board: np.ndarray, depth: int, current_player: int,
             next_hash = execute_action(next_board, legal_moves[i], h)
             next_hash = toggle_hash_turn(next_hash)
             hash_history[history_length] = next_hash
-
             score = minimax(next_board, depth - 1, alpha, beta, 1,
                             hash_history, history_length + 1, turn_count + 1,
                             next_hash, eval_mode,
                             tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves)
-
+            move_scores[i] = score
             if score < best_score:
                 best_score = score
                 best_move_idx = i
@@ -542,17 +575,18 @@ def _get_best_move(board: np.ndarray, depth: int, current_player: int,
     tt_depths[tt_idx] = depth
     tt_scores[tt_idx] = best_score
     tt_flags[tt_idx] = EXACT
-    tt_best_moves[tt_idx] = legal_moves[best_move_idx].copy()
+    chosen_idx = temperature_select(move_scores, current_player, temperature, best_move_idx)
+    tt_best_moves[tt_idx] = legal_moves[chosen_idx].copy()
 
-    return legal_moves[best_move_idx].copy()
+    return legal_moves[chosen_idx].copy()
 
 # referee.py calls this function
 def get_best_move(board: np.ndarray, depth: int, current_player: int,
                   hash_history: np.ndarray, history_length: int,
-                  turn_count: int, eval_mode: int) -> np.ndarray:
+                  turn_count: int, eval_mode: int, temperature=0.0) -> np.ndarray:
     return _get_best_move(
         board, depth, current_player, hash_history, history_length, turn_count, eval_mode,
-        tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves
+        tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves, temperature
     )
 
 # ----------------------------------------

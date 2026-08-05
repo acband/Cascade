@@ -2,6 +2,9 @@ import torch
 import numpy as np
 import torch.nn as nn
 
+ARCH = 'dense'
+GEN = 2
+
 # 1. Recreate the exact same architecture
 class CascadeNNUE(nn.Module):
     def __init__(self):
@@ -15,7 +18,7 @@ class CascadeNNUE(nn.Module):
 
 # 2. Load your trained weights
 model = CascadeNNUE()
-model.load_state_dict(torch.load("cascade_nnue.pth", weights_only=True))
+model.load_state_dict(torch.load(f"NNUEs/cascade_nnue_{ARCH}_{GEN}.pth", weights_only=True))
 model.eval()
 
 # 3. Extract weights and biases as NumPy arrays
@@ -28,6 +31,5 @@ for layer in model.network:
         layer_idx += 1
 
 # 4. Save into a single compressed .npz file
-GEN = 1
-np.savez(f"nnue_weights{GEN}.npz", **weights)
-print(f"Successfully extracted weights to nnue_weights{GEN}.npz")
+np.savez(f"weights/nnue_weights_{ARCH}_{GEN}.npz", **weights)
+print(f"Successfully extracted weights to nnue_weights_{ARCH}_{GEN}.npz")
