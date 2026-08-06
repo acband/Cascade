@@ -1,11 +1,10 @@
 import numpy as np
 from numba import njit, uint64, int8
+from time import time
 
 # current and baseline nnue generation (UPDATE FOR FUTURE ITERATIONS)
-GEN = 2
+GEN = 1
 ARCH = 'dense'
-OLD_GEN = 1
-OLD_ARCH = 'dense'
 
 # grid constants
 N_LOWER = 0
@@ -44,17 +43,6 @@ W3 = _nnue_data['w3'].astype(np.float32)
 B3 = _nnue_data['b3'].astype(np.float32)
 W4 = _nnue_data['w4'].astype(np.float32)
 B4 = _nnue_data['b4'].astype(np.float32)
-
-# old nnue weights (for new data generation and testing)
-_nnue_data_old = np.load(f"weights/nnue_weights_{OLD_ARCH}_{OLD_GEN}.npz")
-W1_old = _nnue_data_old['w1'].astype(np.float32)
-B1_old = _nnue_data_old['b1'].astype(np.float32)
-W2_old = _nnue_data_old['w2'].astype(np.float32)
-B2_old = _nnue_data_old['b2'].astype(np.float32)
-W3_old = _nnue_data_old['w3'].astype(np.float32)
-B3_old = _nnue_data_old['b3'].astype(np.float32)
-W4_old = _nnue_data_old['w4'].astype(np.float32)
-B4_old = _nnue_data_old['b4'].astype(np.float32)
 
 # transposition table flags and arrays
 EXACT = 0
@@ -399,19 +387,6 @@ def nn_evaluate(board: np.ndarray) -> int:
     out_val = np.tanh(x[0])
     return int(out_val * 900)
 
-@njit
-def nn_evaluate_old(board: np.ndarray) -> int:
-    x = board.astype(np.float32)
-    x = np.dot(W1_old, x) + B1_old
-    x = np.maximum(np.float32(0.0), x)
-    x = np.dot(W2_old, x) + B2_old
-    x = np.maximum(np.float32(0.0), x)
-    x = np.dot(W3_old, x) + B3_old
-    x = np.maximum(np.float32(0.0), x)
-    x = np.dot(W4_old, x) + B4_old
-    out_val = np.tanh(x[0])
-    return int(out_val * 900)
-
 # ----------------------------------------
 # Minimax algorithm and best move retriever
 # ----------------------------------------
@@ -430,7 +405,11 @@ def minimax(board: np.ndarray, depth: int, alpha: float, beta: float,
         elif outcome == WIN_RED:
             return -WIN_SCORE - depth
         else:
-            return 0.0
+            # 3-fold draws (change values to 999, -999 if these want to be penalised)
+            if current_player == 1:
+                return 0.0
+            else:
+                return 0.0
 
     # TT read check
     original_alpha = alpha
@@ -452,8 +431,6 @@ def minimax(board: np.ndarray, depth: int, alpha: float, beta: float,
     if depth == 0:
         if eval_mode == 0:
             return float(trivial_evaluate(board))
-        elif eval_mode == -1:
-            return float(nn_evaluate_old(board))
         else:
             return float(nn_evaluate(board))
 
@@ -527,7 +504,7 @@ def _get_best_move(board: np.ndarray, depth: int, current_player: int,
                    turn_count: int, eval_mode: int,
                    tt_keys: np.ndarray, tt_depths: np.ndarray, tt_flags: np.ndarray,
                    tt_scores: np.ndarray, tt_best_moves: np.ndarray,
-                   temperature: float) -> np.ndarray:
+                   temperature: float) -> tuple[np.ndarray, float]:
     h = hash_history[history_length - 1]
     legal_moves = np.zeros((128, 3), dtype=np.int8)
     num_moves = generate_legal_moves(board, current_player, legal_moves)
@@ -578,16 +555,67 @@ def _get_best_move(board: np.ndarray, depth: int, current_player: int,
     chosen_idx = temperature_select(move_scores, current_player, temperature, best_move_idx)
     tt_best_moves[tt_idx] = legal_moves[chosen_idx].copy()
 
-    return legal_moves[chosen_idx].copy()
+    return legal_moves[chosen_idx].copy(), best_score
 
-# referee.py calls this function
+# iterative deepening wrapper
+MIN_DEPTH = 5
+MIN_TIME = 0.5
 def get_best_move(board: np.ndarray, depth: int, current_player: int,
                   hash_history: np.ndarray, history_length: int,
-                  turn_count: int, eval_mode: int, temperature=0.0) -> np.ndarray:
-    return _get_best_move(
-        board, depth, current_player, hash_history, history_length, turn_count, eval_mode,
-        tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves, temperature
-    )
+                  turn_count: int, eval_mode: int, temperature=0.0) -> tuple[np.ndarray, float]:
+    st = time()
+    cur_depth = 1
+    best_move = None
+    best_eval = 0.0
+
+    # iterative deepening loop
+    while True:
+        best_move, best_eval = _get_best_move(
+        board, cur_depth, current_player, hash_history, history_length, turn_count, eval_mode,
+        tt_keys, tt_depths, tt_flags, tt_scores, tt_best_moves, temperature)
+        elapsed = time() - st
+        if cur_depth >= MIN_DEPTH and elapsed >= MIN_TIME:
+            break
+        cur_depth += 1
+
+    return best_move, best_eval
+
+
+# ----------------------------------------
+# Deterministic placement phase
+# ----------------------------------------
+
+OPTIMAL_PLACEMENTS = [27, 28, 35, 36,
+                      19, 20, 26, 34, 29, 37, 43, 44,
+                      18, 21, 42, 45]
+DIAG_STEPS = [-9, -7, 7, 9]
+CARD_STEPS = [-8, -1, 1, 8]
+
+# determines if a placement is desirable based on adjacency with friendly stacks
+def is_good_placement(board: np.ndarray, dest: int, col: int) -> bool:
+    if not is_place_legal(board, dest, col): return False
+    for step in DIAG_STEPS + CARD_STEPS:
+        if board[dest + step] * col > 0:
+            return True
+    return False
+
+# returns optimal placement phase action based on adjacency rules
+def placement_phase(board: np.ndarray, col: int) -> int:
+    if not any(board):
+        # optimal first move
+        return 36
+    if np.count_nonzero(board == 0) == 63:
+        # first move as second player (base case)
+        for i in OPTIMAL_PLACEMENTS:
+            if is_place_legal(board, i, col):
+                return i
+    else:
+        # every other placement action
+        for i in OPTIMAL_PLACEMENTS:
+            if is_good_placement(board, i, col):
+                # guaranteed to return something in the 4x4 grid
+                return i
+    return 0
 
 # ----------------------------------------
 # Referee helpers

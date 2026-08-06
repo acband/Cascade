@@ -5,9 +5,9 @@ import multiprocessing
 from ai import get_best_move, is_game_over, compute_initial_hash, is_place_legal, referee_execute_move
 from numba import njit
 
-SEARCH_DEPTH = 3
-GAME_COUNT = 150_000
-EVAL_MODE = -1
+SEARCH_DEPTH = 5
+GAME_COUNT = 200_000
+EVAL_MODE = 0
 
 @njit
 def get_temperature(turn_count, random_move_cutoff=20, high_temp=1.0):
@@ -47,7 +47,7 @@ def generate_self_play_game():
         best_move = get_best_move(
             board, SEARCH_DEPTH, current_player,
             hash_history, history_length, turn_count, eval_mode=EVAL_MODE, temperature=temp
-        )
+        )[0]
 
         board = board.copy()
         history_length = referee_execute_move(board, best_move, hash_history, history_length)

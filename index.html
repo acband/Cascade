@@ -267,6 +267,39 @@
             align-items: center;
             font-size: 16px;
         }
+        .eval-bar-container {
+            display: none;
+            width: 30px;
+            height: 100%;
+            background-color: #d32f2f; /* Red base background */
+            border-radius: 6px;
+            position: relative;
+            overflow: hidden;
+            border: 2px solid #2b2b2b;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+        }
+        .eval-fill {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 50%; /* 50% means dead even */
+            background-color: #1976d2; /* Blue fill from the top */
+            transition: height 0.4s ease-in-out;
+        }
+        .eval-text {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translateX(-50%) translateY(-50%);
+            font-size: 13px;
+            font-weight: bold;
+            color: white;
+            z-index: 2;
+            background-color: rgba(0,0,0,0.6);
+            padding: 3px 6px;
+            border-radius: 4px;
+        }
     </style>
 </head>
 <body>
@@ -325,9 +358,20 @@
             <button onclick="window.location.href = '/'" style="padding: 12px 24px; font-size: 18px; color: white; border: none; border-radius: 4px; cursor: pointer;">Return to Lobby</button>
         </div>
 
-        <div id="cascade-board" class="board" style="display: none;">
-            <div id="draw-btn" class="corner-btn" onclick="promptDraw()">&frac12;</div>
-            <div id="resign-btn" class="corner-btn" onclick="promptResign()">&#9873;</div>
+        <div id="board-and-eval-wrapper" style="display: none; flex-direction: row; align-items: center; justify-content: center; gap: 15px; width: 100%; height: 100%; max-height: 80vh;">
+
+            <!-- eval bar -->
+            <div id="eval-bar-container" class="eval-bar-container">
+                <div id="eval-fill" class="eval-fill"></div>
+                <div id="eval-text" class="eval-text">0.0</div>
+            </div>
+
+            <!-- the board -->
+            <div id="cascade-board" class="board">
+                <div id="draw-btn" class="corner-btn" onclick="promptDraw()">&frac12;</div>
+                <div id="resign-btn" class="corner-btn" onclick="promptResign()">&#9873;</div>
+            </div>
+
         </div>
     </div>
 
@@ -511,7 +555,7 @@
 
         // creation logic
         if (gameId && myColor) {
-            document.getElementById('cascade-board').style.display = 'grid';
+            document.getElementById('board-and-eval-wrapper').style.display = 'flex';
             document.getElementById('left-controls').style.display = 'block';
             document.getElementById('history-header').style.display = 'block';
             document.getElementById('history-controls').style.display = 'flex';
@@ -661,6 +705,10 @@
 
                 // Hide all game UI
                 document.getElementById('cascade-board').style.display = 'none';
+                const boardWrapper = document.getElementById('board-and-eval-wrapper');
+                if (boardWrapper) boardWrapper.style.display = 'none';
+                const evalBar = document.getElementById('eval-bar-container');
+                if (evalBar) evalBar.style.display = 'none';
                 document.getElementById('left-controls').style.display = 'none';
                 document.querySelector('.right-sidebar').style.display = 'none';
 
@@ -690,6 +738,11 @@
                 opponentStatus = isAIGame ? "PRESENT" : data.opponent_status;
                 hasVotedRematch = data.voted_rematch;
                 isGameOver = !!data.end_method;
+
+                // ping server for AI turn
+                if (isAIGame && currentPlayer !== myColor && !isGameOver && !hasVotedRematch) {
+                    fetch(`/api/ai_ping/${gameId}?ai_color=${currentPlayer}`, { method: 'POST' });
+                }
 
                 // Hide the sidebar controls if the game is active and both players are present
                 const leftControls = document.getElementById('left-controls');
@@ -750,6 +803,19 @@
                     if (historyList) historyList.innerHTML = '<div style="color: #888; text-align: center; margin-top: 20px;">Waiting for opponent...</div>';
                 }
 
+                // update evaluation bar
+                const evalBar = document.getElementById('eval-bar-container');
+
+                // Only display the bar if the game is in AI mode
+                if (isAIGame) {
+                    evalBar.style.display = 'block';
+                    let turnToDisplay = (viewingMoveIndex !== null) ? viewingMoveIndex : data.history.length;
+                    updateEvalBar(turnToDisplay, data.eval_history);
+                } else {
+                    // Hide completely for human vs human matches
+                    evalBar.style.display = 'none';
+                }
+
                 renderState();
 
                 if (data.end_method && gameActive) {
@@ -800,7 +866,7 @@
                 // Adjust the time machine
                 viewingMoveIndex += direction;
 
-                if (viewingMoveIndex < 0) viewingMoveIndex = 0; // Don't go before the big bang
+                if (viewingMoveIndex < 0) viewingMoveIndex = 0; // Don't go before the start of the game
                 if (viewingMoveIndex >= localHistoryLength) {
                     viewingMoveIndex = null; // We reached the present!
                 }
@@ -832,6 +898,28 @@
                 reviewMove(1);
             }
         });
+
+        function updateEvalBar(displayTurn, evalHistory) {
+            const evalBar = document.getElementById('eval-bar-container');
+            if (!evalBar || !evalHistory) return;
+
+            // Scan backward to find the most recent score recorded at or before this turn
+            let rawEval = 0.0;
+            for (let i = displayTurn; i >= 0; i--) {
+                if (evalHistory[i] !== undefined) {
+                    rawEval = evalHistory[i];
+                    break;
+                }
+            }
+
+            // Clamp and convert to percentage
+            rawEval = Math.max(-9.0, Math.min(9.0, rawEval));
+            let percentBlue = ((rawEval / 9.0) * 50) + 50;
+
+            document.getElementById('eval-fill').style.height = `${percentBlue}%`;
+            let evalFormatted = rawEval > 0 ? "+" + rawEval.toFixed(1) : rawEval.toFixed(1);
+            document.getElementById('eval-text').innerText = evalFormatted;
+        }
 
         function triggerGameOverWindow(game_result, end_method) {
             const modalRematch = document.getElementById('modal-rematch-btn');
@@ -925,6 +1013,7 @@
             try {
                 actionData.game_id = gameId;
                 actionData.player_color = myColor;
+                actionData.is_ai = isAIGame;
 
                 const response = await fetch('/api/action', {
                     method: 'POST',
@@ -945,7 +1034,9 @@
         async function requestRematch() {
             try {
                 // Send vote to server
-                await fetch(`/api/rematch/${gameId}?player=${myColor}`, { method: 'POST' });
+                let url = `/api/rematch/${gameId}?player=${myColor}`;
+                if (isAIGame) url += '&ai=true';
+                await fetch(url, { method: 'POST' });
 
                 // Hide modal and enter "waiting" state
                 document.getElementById('game-over-modal').style.display = 'none';

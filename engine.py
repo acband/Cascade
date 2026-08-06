@@ -1,6 +1,5 @@
-# python -m uvicorn server:app --reload
-# python3 -m uvicorn server:app --reload
-# uvicorn server:app --host 0.0.0.0 --port 8000
+# RUN ON WINDOWS -->  python -m uvicorn server:app --reload
+# RUN ON MACOS -->    python3 -m uvicorn server:app --reload
 
 from enum import Enum
 from typing import Dict, Tuple, List, Optional
