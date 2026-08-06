@@ -1,6 +1,7 @@
 import numpy as np
 from numba import njit, uint64, int8
 from time import time
+from random import choice
 
 # current and baseline nnue generation (UPDATE FOR FUTURE ITERATIONS)
 GEN = 1
@@ -585,6 +586,7 @@ def get_best_move(board: np.ndarray, depth: int, current_player: int,
 # Deterministic placement phase
 # ----------------------------------------
 
+MIDDLE_FOUR = [27, 28, 35, 36]
 OPTIMAL_PLACEMENTS = [27, 28, 35, 36,
                       19, 20, 26, 34, 29, 37, 43, 44,
                       18, 21, 42, 45]
@@ -601,21 +603,22 @@ def is_good_placement(board: np.ndarray, dest: int, col: int) -> bool:
 
 # returns optimal placement phase action based on adjacency rules
 def placement_phase(board: np.ndarray, col: int) -> int:
+    good_placements = []
     if not any(board):
         # optimal first move
-        return 36
+        good_placements = MIDDLE_FOUR
     if np.count_nonzero(board == 0) == 63:
-        # first move as second player (base case)
-        for i in OPTIMAL_PLACEMENTS:
+        # first move as second player
+        for i in MIDDLE_FOUR:
             if is_place_legal(board, i, col):
-                return i
+                good_placements.append(i)
     else:
         # every other placement action
         for i in OPTIMAL_PLACEMENTS:
             if is_good_placement(board, i, col):
                 # guaranteed to return something in the 4x4 grid
-                return i
-    return 0
+                good_placements.append(i)
+    return choice(good_placements)
 
 # ----------------------------------------
 # Referee helpers
