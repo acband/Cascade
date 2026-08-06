@@ -586,10 +586,9 @@ def get_best_move(board: np.ndarray, depth: int, current_player: int,
 # Deterministic placement phase
 # ----------------------------------------
 
-MIDDLE_FOUR = [27, 28, 35, 36]
-OPTIMAL_PLACEMENTS = [27, 28, 35, 36,
-                      19, 20, 26, 34, 29, 37, 43, 44,
-                      18, 21, 42, 45]
+S_TIER = [27, 28, 35, 36]
+A_TIER = [19, 20, 26, 34, 29, 37, 43, 44]
+B_TIER = [18, 21, 42, 45]
 DIAG_STEPS = [-9, -7, 7, 9]
 CARD_STEPS = [-8, -1, 1, 8]
 
@@ -597,6 +596,8 @@ CARD_STEPS = [-8, -1, 1, 8]
 def is_good_placement(board: np.ndarray, dest: int, col: int) -> bool:
     if not is_place_legal(board, dest, col): return False
     for step in DIAG_STEPS + CARD_STEPS:
+        if not (0 < dest + step < 64):
+            continue
         if board[dest + step] * col > 0:
             return True
     return False
@@ -606,18 +607,30 @@ def placement_phase(board: np.ndarray, col: int) -> int:
     good_placements = []
     if not any(board):
         # optimal first move
-        good_placements = MIDDLE_FOUR
+        good_placements = S_TIER
     if np.count_nonzero(board == 0) == 63:
         # first move as second player
-        for i in MIDDLE_FOUR:
+        for i in S_TIER:
             if is_place_legal(board, i, col):
                 good_placements.append(i)
     else:
-        # every other placement action
-        for i in OPTIMAL_PLACEMENTS:
+        # every other placement action, go down desirability list
+        # guaranteed to return something in the 4x4 grid
+        for i in S_TIER:
             if is_good_placement(board, i, col):
-                # guaranteed to return something in the 4x4 grid
                 good_placements.append(i)
+        if not good_placements:
+            for i in A_TIER:
+                if is_good_placement(board, i, col):
+                    good_placements.append(i)
+        if not good_placements:
+            for i in B_TIER:
+                if is_good_placement(board, i, col):
+                    good_placements.append(i)
+        if not good_placements:
+            for i in range(0,64):
+                if is_good_placement(board, i, col):
+                    good_placements.append(i)
     return choice(good_placements)
 
 # ----------------------------------------
