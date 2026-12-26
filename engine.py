@@ -1,6 +1,3 @@
-# RUN ON WINDOWS -->  python -m uvicorn server:app --reload
-# RUN ON MACOS -->    python3 -m uvicorn server:app --reload
-
 from enum import Enum
 from typing import Dict, Tuple, List, Optional
 
